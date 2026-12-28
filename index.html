@@ -1,0 +1,227 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>HTML 오프너</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon-180.png">
+<meta name="apple-mobile-web-app-title" content="HTML 오프너">
+<style>
+:root{--bg:#e9edf0;--panel:#fff;--ink:#17232d;--line:#c6d0d7;--accent:#1f6f8b;color-scheme:light}
+@media (prefers-color-scheme:dark){:root{--bg:#141b21;--panel:#1d262e;--ink:#e3eaef;--line:#33414c;--accent:#5fb6d3;color-scheme:dark}}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+html,body{height:100%;margin:0}
+body{background:var(--bg);color:var(--ink);font:15px/1.5 system-ui,sans-serif;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}
+button{font:inherit;color:var(--ink);background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:7px 12px;cursor:pointer}
+#desk{height:100%;display:flex;flex-direction:column;background-size:cover;background-position:center}
+#icons{flex:1;overflow:auto;display:grid;grid-template-columns:repeat(auto-fill,minmax(92px,1fr));grid-auto-rows:110px;gap:12px;padding:20px}
+.app{display:flex;flex-direction:column;align-items:center;gap:6px;background:none;border:0;padding:0}
+.app b{width:64px;height:64px;border-radius:16px;background:var(--accent);color:#fff;display:grid;place-items:center;font-size:28px}
+.app span{max-width:92px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;background:var(--panel);border-radius:6px;padding:0 6px;font-size:13px}
+#dock,.bar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:center;padding:8px}
+#status{background:var(--panel);border-radius:6px;padding:0 8px;font-size:13px}
+.win{position:fixed;inset:env(safe-area-inset-top) 0 env(safe-area-inset-bottom);display:flex;flex-direction:column;background:var(--bg)}
+.win .body{flex:1;position:relative;background:var(--panel)}
+iframe{position:absolute;inset:0;width:100%;height:100%;border:0;background:#fff}
+#hint{position:absolute;inset:16px;display:grid;place-content:center;text-align:center}
+</style>
+</head>
+<body>
+<div id="desk">
+  <div id="icons"></div>
+  <div id="dock">
+    <button id="openBtn">HTML 열기</button>
+    <button id="wallBtn">배경 바꾸기</button>
+    <button id="wallReset">기본 배경</button>
+    <button id="editBtn" aria-pressed="false">편집</button>
+    <span id="status" role="status"></span>
+  </div>
+</div>
+<section id="win" class="win" hidden>
+  <div class="bar">
+    <button id="closeBtn">바탕화면</button>
+    <button id="pickFile">파일 선택</button>
+    <button id="pickDir">폴더 선택</button>
+    <button id="addBtn">바탕화면에 추가</button>
+  </div>
+  <div class="body" id="view"></div>
+</section>
+<input id="files" type="file" accept=".html,.htm" hidden>
+<input id="dir" type="file" webkitdirectory hidden>
+<input id="wall" type="file" accept="image/*" hidden>
+<script>
+const $ = id => document.getElementById(id);
+const readText = f => f.text();
+const readData = f => new Promise((ok, no) => {
+  const r = new FileReader();
+  r.onload = () => ok(r.result);
+  r.onerror = () => no(r.error);
+  r.readAsDataURL(f);
+});
+
+// 상대 경로를 폴더 안의 파일 경로로 바꾼다
+function resolve(base, ref) {
+  if (!ref || /^([a-z]+:|\/\/|#)/i.test(ref)) return null;
+  try { return decodeURIComponent(new URL(ref, 'http://x/' + encodeURI(base)).pathname.slice(1)); }
+  catch { return null; }
+}
+
+async function build(file, map) {
+  const text = await readText(file);
+  if (!map) return text;
+  const base = file.webkitRelativePath;
+  const doc = new DOMParser().parseFromString(text, 'text/html');
+  for (const el of doc.querySelectorAll('link[rel~="stylesheet"][href]')) {
+    const path = resolve(base, el.getAttribute('href'));
+    const f = map.get(path);
+    if (!f) continue;
+    let css = await readText(f);
+    for (const m of [...css.matchAll(/url\(\s*['"]?([^'")]+)['"]?\s*\)/g)]) {
+      const sub = map.get(resolve(path, m[1]));
+      if (sub) css = css.split(m[0]).join('url("' + await readData(sub) + '")');
+    }
+    const style = doc.createElement('style');
+    style.textContent = css;
+    el.replaceWith(style);
+  }
+  for (const el of doc.querySelectorAll('[src]')) {
+    const f = map.get(resolve(base, el.getAttribute('src')));
+    if (f) el.setAttribute('src', await readData(f));
+  }
+  return '<!DOCTYPE html>' + doc.documentElement.outerHTML;
+}
+
+let draft = null, editing = false, wallUrl = null;
+
+// 저장소 (IndexedDB)
+const db = new Promise((ok, no) => {
+  const r = indexedDB.open('opener', 1);
+  r.onupgradeneeded = () => {
+    r.result.createObjectStore('apps', { keyPath: 'id' });
+    r.result.createObjectStore('settings');
+  };
+  r.onsuccess = () => ok(r.result);
+  r.onerror = () => no(r.error);
+});
+async function run(store, mode, fn) {
+  const d = await db;
+  return new Promise((ok, no) => {
+    const t = d.transaction(store, mode);
+    const req = fn(t.objectStore(store));
+    t.oncomplete = () => ok(req.result);
+    t.onerror = t.onabort = () => no(t.error);
+  });
+}
+const fail = () => alert('저장하거나 불러오지 못했어. 저장 공간을 확인하고 다시 해봐.');
+
+function show(html, addable) {
+  const frame = document.createElement('iframe');
+  frame.sandbox = 'allow-scripts allow-forms allow-modals';
+  frame.srcdoc = html;
+  $('view').replaceChildren(frame);
+  $('addBtn').hidden = !addable;
+  $('win').hidden = false;
+}
+function showPicker() {
+  draft = null;
+  $('view').innerHTML = '<div id="hint">파일 선택이나 폴더 선택으로 HTML을 열어.</div>';
+  $('pickFile').hidden = $('pickDir').hidden = false;
+  $('addBtn').hidden = true;
+  $('win').hidden = false;
+}
+async function load(file, map) {
+  try {
+    draft = { name: file.name.replace(/\.html?$/i, ''), html: await build(file, map) };
+    show(draft.html, true);
+  } catch { alert('파일을 읽지 못했어. 다시 선택해 봐.'); }
+}
+
+async function render() {
+  const apps = await run('apps', 'readonly', s => s.getAll());
+  $('icons').replaceChildren(...apps.map(app => {
+    const b = document.createElement('button');
+    b.className = 'app';
+    const icon = document.createElement('b');
+    icon.textContent = editing ? '×' : [...app.name][0] || '?';
+    const label = document.createElement('span');
+    label.textContent = app.name;
+    b.append(icon, label);
+    b.onclick = async () => {
+      if (editing) {
+        if (!confirm(app.name + ' 앱을 바탕화면에서 지울까?')) return;
+        try { await run('apps', 'readwrite', s => s.delete(app.id)); await render(); }
+        catch { fail(); }
+        return;
+      }
+      $('pickFile').hidden = $('pickDir').hidden = true;
+      show(app.html, false);
+    };
+    return b;
+  }));
+}
+async function paint() {
+  const blob = await run('settings', 'readonly', s => s.get('wall'));
+  if (wallUrl) URL.revokeObjectURL(wallUrl);
+  wallUrl = blob ? URL.createObjectURL(blob) : null;
+  $('desk').style.backgroundImage = wallUrl ? 'url("' + wallUrl + '")' : '';
+}
+
+$('openBtn').onclick = showPicker;
+$('closeBtn').onclick = () => { $('win').hidden = true; $('view').replaceChildren(); };
+$('pickFile').onclick = () => $('files').click();
+$('pickDir').onclick = () => $('dir').click();
+$('addBtn').onclick = async () => {
+  const name = prompt('앱 이름', draft.name);
+  if (!name || !name.trim()) return;
+  try {
+    await run('apps', 'readwrite', s => s.put({ id: Date.now(), name: name.trim(), html: draft.html }));
+    navigator.storage?.persist?.();
+    await render();
+    $('closeBtn').click();
+  } catch { fail(); }
+};
+$('editBtn').onclick = () => {
+  editing = !editing;
+  $('editBtn').textContent = editing ? '편집 끝' : '편집';
+  $('editBtn').ariaPressed = editing;
+  render().catch(fail);
+};
+$('wallBtn').onclick = () => $('wall').click();
+$('wall').onchange = async e => {
+  const f = e.target.files[0];
+  e.target.value = '';
+  if (!f) return;
+  try { await run('settings', 'readwrite', s => s.put(f, 'wall')); await paint(); }
+  catch { fail(); }
+};
+$('wallReset').onclick = async () => {
+  try { await run('settings', 'readwrite', s => s.delete('wall')); await paint(); }
+  catch { fail(); }
+};
+$('files').onchange = async e => {
+  if (e.target.files[0]) await load(e.target.files[0]);
+  e.target.value = '';
+};
+$('dir').onchange = async e => {
+  const all = [...e.target.files];
+  const map = new Map(all.map(f => [f.webkitRelativePath, f]));
+  const pages = all.filter(f => /\.html?$/i.test(f.name)).sort((a, b) =>
+    a.webkitRelativePath.split('/').length - b.webkitRelativePath.split('/').length);
+  const first = pages.find(f => /^index\.html?$/i.test(f.name)) || pages[0];
+  if (first) await load(first, map);
+  else alert('이 폴더에는 HTML 파일이 없어.');
+  e.target.value = '';
+};
+render().catch(fail);
+paint().catch(fail);
+if ('serviceWorker' in navigator) {
+  navigator.serviceWorker.register('sw.js')
+    .then(() => navigator.serviceWorker.ready)
+    .then(() => $('status').textContent = '오프라인 준비됨')
+    .catch(() => $('status').textContent = '오프라인 저장 실패. 인터넷 연결 후 다시 열어.');
+}
+</script>
+</body>
+</html>
