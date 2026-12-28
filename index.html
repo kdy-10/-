@@ -1,0 +1,165 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>HTML 오프너</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon-180.png">
+<meta name="apple-mobile-web-app-title" content="HTML 오프너">
+<style>
+:root{--bg:#e9edf0;--panel:#fff;--ink:#17232d;--mute:#5d6d79;--line:#c6d0d7;--accent:#1f6f8b;color-scheme:light}
+@media (prefers-color-scheme:dark){:root{--bg:#141b21;--panel:#1d262e;--ink:#e3eaef;--mute:#93a4b1;--line:#33414c;--accent:#5fb6d3;color-scheme:dark}}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0}
+body{display:flex;flex-direction:column;background:var(--bg);color:var(--ink);font:14px/1.5 system-ui,"Malgun Gothic",sans-serif}
+header{display:flex;flex-wrap:wrap;gap:8px;padding:8px;border-bottom:1px solid var(--line)}
+button{font:inherit;color:var(--ink);background:var(--panel);border:1px solid var(--line);border-radius:4px;padding:5px 12px;cursor:pointer}
+button:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+#tabs{display:flex;overflow-x:auto;gap:2px;padding:6px 8px 0;min-height:36px}
+.tab{display:flex;border-bottom:3px solid transparent;white-space:nowrap}
+.tab.on{border-color:var(--accent);background:var(--panel)}
+.tab button{border:0;background:none;padding:4px 8px}
+main{flex:1;position:relative;background:var(--panel)}
+iframe{position:absolute;inset:0;width:100%;height:100%;border:0;background:#fff}
+#empty{position:absolute;inset:16px;display:grid;place-content:center;text-align:center;border:2px dashed var(--line);color:var(--mute)}
+.over #empty{border-color:var(--accent);color:var(--accent)}
+body{padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}
+#status{align-self:center;color:var(--mute)}
+</style>
+</head>
+<body>
+<header>
+  <button id="openFile">파일 열기</button>
+  <button id="openDir">폴더 열기</button>
+  <button id="reload">새로고침</button>
+  <span id="status" role="status"></span>
+  <input id="files" type="file" accept=".html,.htm" multiple hidden>
+  <input id="dir" type="file" webkitdirectory hidden>
+</header>
+<nav id="tabs"></nav>
+<main><div id="empty">HTML 파일을 여기로 끌어다 놓거나 위에서 열어.<br>이미지나 CSS가 따로 있으면 ‘폴더 열기’를 써.</div></main>
+<script>
+const $ = id => document.getElementById(id);
+const main = document.querySelector('main');
+let tabs = [], current = null;
+
+const readText = f => f.text();
+const readData = f => new Promise((ok, no) => {
+  const r = new FileReader();
+  r.onload = () => ok(r.result);
+  r.onerror = () => no(r.error);
+  r.readAsDataURL(f);
+});
+
+// 상대 경로를 폴더 안의 파일 경로로 바꾼다
+function resolve(base, ref) {
+  if (!ref || /^([a-z]+:|\/\/|#)/i.test(ref)) return null;
+  try { return decodeURIComponent(new URL(ref, 'http://x/' + encodeURI(base)).pathname.slice(1)); }
+  catch { return null; }
+}
+
+async function build(file, map) {
+  const text = await readText(file);
+  if (!map) return text;
+  const base = file.webkitRelativePath;
+  const doc = new DOMParser().parseFromString(text, 'text/html');
+  for (const el of doc.querySelectorAll('link[rel~="stylesheet"][href]')) {
+    const path = resolve(base, el.getAttribute('href'));
+    const f = map.get(path);
+    if (!f) continue;
+    let css = await readText(f);
+    for (const m of [...css.matchAll(/url\(\s*['"]?([^'")]+)['"]?\s*\)/g)]) {
+      const sub = map.get(resolve(path, m[1]));
+      if (sub) css = css.split(m[0]).join('url("' + await readData(sub) + '")');
+    }
+    const style = doc.createElement('style');
+    style.textContent = css;
+    el.replaceWith(style);
+  }
+  for (const el of doc.querySelectorAll('[src]')) {
+    const f = map.get(resolve(base, el.getAttribute('src')));
+    if (f) el.setAttribute('src', await readData(f));
+  }
+  return '<!DOCTYPE html>' + doc.documentElement.outerHTML;
+}
+
+async function open(file, map) {
+  try {
+    const frame = document.createElement('iframe');
+    // 연 페이지가 오프너나 저장 데이터에 손대지 못하게 격리
+    frame.sandbox = 'allow-scripts allow-forms allow-modals';
+    frame.srcdoc = await build(file, map);
+    main.append(frame);
+    const tab = { name: file.name, file, map, frame };
+    tabs.push(tab);
+    current = tab;
+    render();
+  } catch (e) {
+    alert(file.name + ' 파일을 읽지 못했어. 다시 선택해 봐.');
+  }
+}
+
+function close(tab) {
+  tab.frame.remove();
+  tabs = tabs.filter(t => t !== tab);
+  if (current === tab) current = tabs.at(-1) || null;
+  render();
+}
+
+function render() {
+  $('tabs').replaceChildren(...tabs.map(t => {
+    const box = document.createElement('div');
+    box.className = 'tab' + (t === current ? ' on' : '');
+    const name = document.createElement('button');
+    name.textContent = t.name;
+    name.onclick = () => { current = t; render(); };
+    const x = document.createElement('button');
+    x.textContent = '×';
+    x.ariaLabel = t.name + ' 닫기';
+    x.onclick = () => close(t);
+    box.append(name, x);
+    return box;
+  }));
+  tabs.forEach(t => t.frame.hidden = t !== current);
+  $('empty').hidden = tabs.length > 0;
+}
+
+const isHtml = f => /\.html?$/i.test(f.name);
+$('openFile').onclick = () => $('files').click();
+$('openDir').onclick = () => $('dir').click();
+$('files').onchange = async e => {
+  for (const f of e.target.files) await open(f);
+  e.target.value = '';
+};
+$('dir').onchange = async e => {
+  const all = [...e.target.files];
+  const map = new Map(all.map(f => [f.webkitRelativePath, f]));
+  const pages = all.filter(isHtml).sort((a, b) =>
+    a.webkitRelativePath.split('/').length - b.webkitRelativePath.split('/').length);
+  const first = pages.find(f => /^index\.html?$/i.test(f.name)) || pages[0];
+  if (first) await open(first, map);
+  else alert('이 폴더에는 HTML 파일이 없어.');
+  e.target.value = '';
+};
+$('reload').onclick = async () => {
+  if (!current) return;
+  try { current.frame.srcdoc = await build(current.file, current.map); }
+  catch { alert('파일을 다시 읽지 못했어. 닫고 새로 열어.'); }
+};
+addEventListener('dragover', e => { e.preventDefault(); document.body.classList.add('over'); });
+addEventListener('dragleave', () => document.body.classList.remove('over'));
+addEventListener('drop', async e => {
+  e.preventDefault();
+  document.body.classList.remove('over');
+  for (const f of [...e.dataTransfer.files].filter(isHtml)) await open(f);
+});
+if ('serviceWorker' in navigator) {
+  navigator.serviceWorker.register('sw.js')
+    .then(() => navigator.serviceWorker.ready)
+    .then(() => $('status').textContent = '오프라인 준비됨')
+    .catch(() => $('status').textContent = '오프라인 저장 실패. 인터넷 연결 후 다시 열어.');
+}
+</script>
+</body>
+</html>
