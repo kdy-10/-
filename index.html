@@ -1,0 +1,476 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<title>HTML 오프너</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon-180.png">
+<meta name="apple-mobile-web-app-title" content="HTML 오프너">
+<style>
+:root{--tint:31,111,139;--wall:linear-gradient(150deg,#27566b,#6d8fa3 55%,#c9a7a0)}
+*{box-sizing:border-box;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none;-webkit-tap-highlight-color:transparent}
+[hidden]{display:none!important}
+html,body{margin:0;height:100%;overflow:hidden;touch-action:none;overscroll-behavior:none}
+body{font:15px/1.4 system-ui,sans-serif;color:#fff}
+#bg,#blur,#layer{position:fixed;inset:0}
+#bg,#blur{background:var(--wall) center/cover}
+#blur{inset:-80px;filter:blur(40px) saturate(1.5) brightness(.8);opacity:0;pointer-events:none;transition:opacity .25s}
+body:not([data-mode=desk]) #blur{opacity:1}
+#icons{position:fixed;inset:env(safe-area-inset-top) 0 84px;display:grid;grid-template-columns:repeat(auto-fill,96px);justify-content:start;grid-auto-rows:108px;align-content:start;gap:16px;padding:24px;overflow:auto;touch-action:none}
+body:not([data-mode=desk]) #icons{visibility:hidden}
+button{font:inherit;color:inherit;border:0;background:none;cursor:pointer}
+.app{display:flex;flex-direction:column;align-items:center;gap:6px;padding:0;text-shadow:0 1px 4px #000a}
+.app b{width:68px;height:68px;border-radius:18px;display:grid;place-items:center;font-size:28px;background:rgba(var(--tint),.75);box-shadow:inset 0 1px 0 #fff6,0 8px 20px #0004}
+.app span{max-width:92px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-size:13px}
+.glass{background:rgba(var(--tint),.55);-webkit-backdrop-filter:blur(30px) saturate(1.6);backdrop-filter:blur(30px) saturate(1.6);box-shadow:inset 0 0 0 1px #fff3,0 18px 50px #0006}
+#menu{position:fixed;z-index:9000;width:220px;padding:6px;border-radius:18px}
+#menu button{display:block;width:100%;text-align:left;padding:12px 14px;border-radius:12px}
+#menu button:active{background:#fff3}
+#layer{visibility:hidden}
+body:not([data-mode=desk]) #layer{visibility:visible}
+#tabs{position:fixed;left:8px;right:8px;top:calc(env(safe-area-inset-top) + 46px);height:42px;display:flex;gap:4px;padding:4px;border-radius:14px;overflow-x:auto;touch-action:pan-x}
+#tabs div{flex:1 0 130px;display:flex;align-items:center;border-radius:10px;overflow:hidden}
+#tabs div.on{background:#fff4}
+#tabs button{height:100%;padding:0 10px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#tabs div button:first-child{flex:1;min-width:0}
+body[data-mode=over] #tabs{display:none}
+.win{position:fixed;left:8px;right:8px;top:calc(env(safe-area-inset-top) + 94px);bottom:env(safe-area-inset-bottom);display:flex;flex-direction:column;border-radius:14px 14px 0 0;overflow:hidden;visibility:hidden;transform-origin:0 0}
+body[data-mode=win] .win.on,body[data-mode=over] .win{visibility:visible}
+.title{display:none;padding:8px 12px;font-size:28px;white-space:nowrap;overflow:hidden}
+body[data-mode=over] .title{display:block}
+iframe{flex:1;width:100%;border:0;background:#fff}
+.cover{position:absolute;inset:0;display:none}
+body[data-mode=over] .cover{display:block}
+.zone{position:fixed;left:12.5%;width:75%;z-index:8000;touch-action:none;display:grid;place-items:center}
+.zone::after{content:"";width:130px;height:5px;border-radius:3px;background:#fffc;box-shadow:0 0 6px #0008}
+#up{bottom:calc(env(safe-area-inset-bottom) + 8px);height:72px}
+#down{top:env(safe-area-inset-top);height:45px}
+body[data-mode=desk] #down,body:not([data-mode=desk]) #up{display:none}
+.app.lift{scale:1.15;opacity:.85;z-index:5}
+#hint{position:fixed;bottom:92px;width:100%;text-align:center;text-shadow:0 1px 4px #000a;pointer-events:none}
+</style>
+</head>
+<body data-mode="desk">
+<div id="bg"></div><div id="blur"></div>
+<div id="icons"></div>
+<div id="hint"></div>
+<div id="layer"><div id="tabs" class="glass"></div></div>
+<div id="up" class="zone"></div><div id="down" class="zone"></div>
+<div id="menu" class="glass" hidden></div>
+<input id="files" type="file" accept=".html,.htm" multiple hidden>
+<input id="dir" type="file" webkitdirectory hidden>
+<input id="wall" type="file" accept="image/*" hidden>
+<script>
+try { navigator.audioSession.type = 'playback'; } catch {}
+const $ = id => document.getElementById(id);
+const readText = f => f.text();
+const readData = f => new Promise((ok, no) => {
+  const r = new FileReader();
+  r.onload = () => ok(r.result);
+  r.onerror = () => no(r.error);
+  r.readAsDataURL(f);
+});
+
+// 상대 경로를 폴더 안의 파일 경로로 바꾼다
+function resolve(base, ref) {
+  if (!ref || /^([a-z]+:|\/\/|#)/i.test(ref)) return null;
+  try { return decodeURIComponent(new URL(ref, 'http://x/' + encodeURI(base)).pathname.slice(1)); }
+  catch { return null; }
+}
+
+async function build(file, map) {
+  const text = await readText(file);
+  if (!map) return text;
+  const base = file.webkitRelativePath;
+  const doc = new DOMParser().parseFromString(text, 'text/html');
+  for (const el of doc.querySelectorAll('link[rel~="stylesheet"][href]')) {
+    const path = resolve(base, el.getAttribute('href'));
+    const f = map.get(path);
+    if (!f) continue;
+    let css = await readText(f);
+    for (const m of [...css.matchAll(/url\(\s*['"]?([^'")]+)['"]?\s*\)/g)]) {
+      const sub = map.get(resolve(path, m[1]));
+      if (sub) css = css.split(m[0]).join('url("' + await readData(sub) + '")');
+    }
+    const style = doc.createElement('style');
+    style.textContent = css;
+    el.replaceWith(style);
+  }
+  for (const el of doc.querySelectorAll('[src]')) {
+    const f = map.get(resolve(base, el.getAttribute('src')));
+    if (f) el.setAttribute('src', await readData(f));
+  }
+  return '<!DOCTYPE html>' + doc.documentElement.outerHTML;
+}
+
+// 저장소 (IndexedDB)
+const db = new Promise((ok, no) => {
+  const r = indexedDB.open('opener', 1);
+  r.onupgradeneeded = () => {
+    r.result.createObjectStore('apps', { keyPath: 'id' });
+    r.result.createObjectStore('settings');
+  };
+  r.onsuccess = () => ok(r.result);
+  r.onerror = () => no(r.error);
+});
+async function run(store, mode, fn) {
+  const d = await db;
+  return new Promise((ok, no) => {
+    const t = d.transaction(store, mode);
+    const req = fn(t.objectStore(store));
+    t.oncomplete = () => ok(req.result);
+    t.onerror = t.onabort = () => no(t.error);
+  });
+}
+const fail = () => alert('저장하거나 불러오지 못했어. 저장 공간을 확인하고 다시 해봐.');
+
+let wins = [], top_ = 1, wallUrl = null;
+const el = (tag, cls, text) => Object.assign(document.createElement(tag), { className: cls || '', textContent: text || '' });
+const save = () => run('settings', 'readwrite', s => s.put(wins.map(w => w.data), 'wins')).catch(fail);
+function agent(saved) {
+  const st = Object.assign({ ls: {}, form: {}, media: {}, x: 0, y: 0 }, saved);
+  let timer;
+  const send = () => { clearTimeout(timer); timer = 0; parent.postMessage({ opener: st }, '*'); };
+  const later = () => { timer = timer || setTimeout(send, 300); };
+  const has = k => Object.prototype.hasOwnProperty.call(st.ls, k);
+  Object.defineProperty(window, 'localStorage', { configurable: true, value: {
+    getItem: k => has(k) ? st.ls[k] : null,
+    setItem: (k, v) => { st.ls[k] = String(v); send(); },
+    removeItem: k => { delete st.ls[k]; send(); },
+    clear: () => { st.ls = {}; send(); },
+    key: i => Object.keys(st.ls)[i] ?? null,
+    get length() { return Object.keys(st.ls).length; }
+  } });
+  try { navigator.audioSession.type = 'playback'; } catch {}
+  const fields = () => [...document.querySelectorAll('input:not([type=file]):not([type=password]),textarea,select')];
+  const toggle = f => f.type === 'checkbox' || f.type === 'radio';
+  const media = () => [...document.querySelectorAll('audio,video')];
+  const keep = e => {
+    const i = fields().indexOf(e.target);
+    if (i >= 0) st.form[i] = toggle(e.target) ? e.target.checked : e.target.value;
+    later();
+  };
+  addEventListener('input', keep, true);
+  addEventListener('change', keep, true);
+  addEventListener('scroll', () => { st.x = scrollX; st.y = scrollY; later(); });
+  for (const t of ['timeupdate', 'pause']) addEventListener(t, e => {
+    const i = media().indexOf(e.target);
+    if (i >= 0) { st.media[i] = e.target.currentTime; later(); }
+  }, true);
+  addEventListener('load', () => {
+    fields().forEach((f, i) => {
+      if (!(i in st.form)) return;
+      if (toggle(f)) f.checked = st.form[i]; else f.value = st.form[i];
+      f.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    media().forEach((m, i) => {
+      const go = () => { if (st.media[i]) m.currentTime = st.media[i]; };
+      m.readyState ? go() : m.addEventListener('loadedmetadata', go, { once: true });
+    });
+    scrollTo(st.x, st.y);
+  });
+  addEventListener('gesturestart', e => e.preventDefault());
+}
+function inject(html, saved) {
+  const tag = '<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no"><style>html{touch-action:pan-x pan-y}</style><script>(' + agent + ')(' + JSON.stringify(saved || {}).replace(/</g, '\\u003c') + ')<\/script>';
+  const doctype = html.match(/^\s*<!doctype[^>]*>/i)?.[0] || '';
+  return doctype + tag + html.slice(doctype.length);
+}
+const getState = key => run('settings', 'readonly', st => st.get('state:' + key));
+const putState = (key, v) => run('settings', 'readwrite', st => st.put(v, 'state:' + key)).catch(fail);
+addEventListener('message', e => {
+  const w = wins.find(v => v.frame.contentWindow === e.source);
+  if (!w || !e.data?.opener) return;
+  w.state = e.data.opener;
+  putState(w.data.key, w.state);
+});
+
+function mode(m) {
+  document.body.dataset.mode = m;
+  $('menu').hidden = true;
+  $('blur').style.opacity = '';
+  layout();
+}
+function layout() {
+  const over = document.body.dataset.mode === 'over';
+  const cols = Math.ceil(Math.sqrt(wins.length)) || 1, rows = Math.ceil(wins.length / cols) || 1;
+  const cw = (innerWidth - 40) / cols, ch = (innerHeight - 100) / rows;
+  wins.forEach((w, i) => {
+    const d = w.data;
+    d.w = Math.min(d.w, innerWidth); d.h = Math.min(d.h, innerHeight - 40);
+    d.x = Math.max(0, Math.min(d.x, innerWidth - d.w));
+    d.y = Math.max(32, Math.min(d.y, innerHeight - 50));
+    Object.assign(w.box.style, { left: d.x + 'px', top: d.y + 'px', width: d.w + 'px', height: d.h + 'px' });
+    const k = Math.min((cw - 16) / d.w, (ch - 16) / d.h, 1);
+    const tx = 20 + (i % cols) * cw + (cw - d.w * k) / 2 - d.x;
+    const ty = 60 + Math.floor(i / cols) * ch + (ch - d.h * k) / 2 - d.y;
+    w.box.style.transform = over ? `translate(${tx}px,${ty}px) scale(${k})` : '';
+  });
+  $('hint').textContent = over ? (wins.length ? '' : '열려 있는 창이 없어')
+    : document.body.dataset.mode === 'desk' && !$('icons').children.length ? '빈 곳을 길게 눌러' : '';
+}
+function activate(w) {
+  wins.forEach(v => { v.data.active = v === w; v.box.classList.toggle('on', v === w); });
+  drawTabs();
+  save();
+}
+function close(w) {
+  const i = wins.indexOf(w), was = w.data.active;
+  w.box.remove();
+  wins.splice(i, 1);
+  if (was && wins.length) activate(wins[Math.min(i, wins.length - 1)]);
+  else { drawTabs(); save(); }
+  if (!wins.length) mode('desk'); else layout();
+}
+async function pin(w) {
+  const name = prompt('앱 이름', w.data.name);
+  if (!name || !name.trim()) return;
+  try {
+    const id = Date.now();
+    await run('apps', 'readwrite', st => st.put({ id, name: name.trim(), html: w.data.html }));
+    if (w.state) await putState(id, w.state);
+    navigator.storage?.persist?.();
+    await render();
+    alert('바탕화면에 추가했어.');
+  } catch { fail(); }
+}
+function drawTabs() {
+  const items = wins.map(w => {
+    const box = el('div', w.data.active ? 'on' : '');
+    const name = el('button', '', w.data.name), x = el('button', '', '×');
+    name.onclick = () => activate(w);
+    x.onclick = () => close(w);
+    box.append(name, x);
+    return box;
+  });
+  const add = el('button', '', '바탕화면에 추가');
+  add.onclick = () => { const w = wins.find(v => v.data.active); if (w) pin(w); };
+  $('tabs').replaceChildren(...items, add);
+}
+async function makeWin(data) {
+  data.key = data.key || Date.now() + Math.random();
+  const w = { data, box: el('div', 'win glass'), frame: el('iframe') };
+  wins.push(w);
+  const cover = el('div', 'cover'), shut = el('button', 'glass', '×');
+  shut.style.cssText = 'position:absolute;right:8px;top:8px;width:80px;height:80px;border-radius:40px;font-size:44px';
+  cover.append(shut);
+  shut.onclick = e => { e.stopPropagation(); close(w); };
+  cover.onclick = () => { activate(w); mode('win'); };
+  w.frame.sandbox = 'allow-scripts allow-forms allow-modals';
+  w.frame.allow = 'autoplay';
+  w.box.append(el('div', 'title', data.name), w.frame, cover);
+  w.box.classList.toggle('on', !!data.active);
+  $('layer').append(w.box);
+  try { w.state = await getState(data.key); } catch { fail(); }
+  w.frame.srcdoc = inject(data.html, w.state);
+}
+function layout() {
+  const over = document.body.dataset.mode === 'over';
+  const n = Math.ceil(Math.sqrt(wins.length)) || 1, rows = Math.ceil(wins.length / n) || 1;
+  const cw = (innerWidth - 40) / n, ch = (innerHeight - 100) / rows;
+  wins.forEach((w, i) => {
+    w.box.style.transform = '';
+    if (!over) return;
+    const { offsetLeft: x, offsetTop: y, offsetWidth: bw, offsetHeight: bh } = w.box;
+    const k = Math.min((cw - 16) / bw, (ch - 16) / bh, 1);
+    const tx = 20 + (i % n) * cw + (cw - bw * k) / 2 - x;
+    const ty = 60 + Math.floor(i / n) * ch + (ch - bh * k) / 2 - y;
+    w.box.style.transform = `translate(${tx}px,${ty}px) scale(${k})`;
+  });
+  $('hint').textContent = over ? (wins.length ? '' : '열려 있는 탭이 없어')
+    : document.body.dataset.mode === 'desk' && !$('icons').children.length ? '빈 곳을 길게 눌러' : '';
+}
+function openWin(name, html, key) {
+  let w = key && wins.find(v => v.data.key === key);
+  if (!w) { makeWin({ name, html, key }); w = wins.at(-1); }
+  activate(w);
+  mode('win');
+}
+async function load(file, map) {
+  try { openWin(file.name.replace(/\.html?$/i, ''), await build(file, map)); }
+  catch { alert(file.name + ' 파일을 읽지 못했어.'); }
+}
+function menu(x, y, items) {
+  const m = $('menu');
+  m.replaceChildren(...items.map(([label, fn]) => {
+    const b = el('button', '', label);
+    b.onclick = () => { m.hidden = true; fn(); };
+    return b;
+  }));
+  m.hidden = false;
+  m.style.left = Math.max(8, Math.min(x, innerWidth - 228)) + 'px';
+  m.style.top = Math.max(8, Math.min(y, innerHeight - m.offsetHeight - 8)) + 'px';
+}
+const deskMenu = () => [
+  ['HTML 열기', () => $('files').click()],
+  ['폴더 열기', () => $('dir').click()],
+  ['배경 바꾸기', () => $('wall').click()],
+  ['기본 배경', async () => {
+    try { await run('settings', 'readwrite', s => s.delete('wall')); await paint(); } catch { fail(); }
+  }]
+];
+const appMenu = app => [
+  ['열기', () => openWin(app.name, app.html, app.id)],
+  ['이름 바꾸기', async () => {
+    const name = prompt('앱 이름', app.name);
+    if (!name || !name.trim()) return;
+    try { await run('apps', 'readwrite', s => s.put({ ...app, name: name.trim() })); await render(); } catch { fail(); }
+  }],
+  ['삭제', async () => {
+    if (!confirm(app.name + ' 앱을 지울까?')) return;
+    try { await run('apps', 'readwrite', s => s.delete(app.id)); await render(); } catch { fail(); }
+  }]
+];
+// 길게 누르기: 그대로 떼면 메뉴, 끌면 격자 이동
+const CW = 112, CH = 124, PAD = 24;
+let timer, held = false, lifted = null, moved = false, sx, sy;
+const cols = () => Math.max(1, Math.floor(($('icons').clientWidth - PAD * 2 + 16) / CW));
+function place() {
+  const n = cols(), used = new Set();
+  const list = [...$('icons').children].sort((a, b) => !a.app.cell - !b.app.cell);
+  for (const b of list) {
+    let { c, r } = b.app.cell || { c: 0, r: 0 };
+    if (!b.app.cell || c >= n || used.has(c + ',' + r)) {
+      let i = 0;
+      while (used.has(i % n + ',' + Math.floor(i / n))) i++;
+      c = i % n; r = Math.floor(i / n);
+    }
+    used.add(c + ',' + r);
+    b.at = { c, r };
+    b.style.gridColumn = c + 1;
+    b.style.gridRow = r + 1;
+  }
+}
+async function drop(x, y) {
+  const box = $('icons'), rect = box.getBoundingClientRect();
+  const c = Math.max(0, Math.min(cols() - 1, Math.floor((x - rect.left - PAD + 8) / CW)));
+  const rows = Math.max(1, Math.floor((box.clientHeight - PAD) / CH));
+  const r = Math.max(0, Math.min(rows - 1, Math.floor((y - rect.top - PAD + 8) / CH)));
+  const other = [...box.children].find(b => b !== lifted && b.at.c === c && b.at.r === r);
+  if (other) other.app.cell = lifted.at;
+  lifted.app.cell = { c, r };
+  // 지금 보이는 배치를 전부 고정해서 다른 아이콘이 밀리지 않게 함
+  for (const b of box.children) if (b !== lifted && b !== other) b.app.cell = b.at;
+  place();
+  try { for (const b of box.children) await run('apps', 'readwrite', st => st.put(b.app)); } catch { fail(); }
+}
+function settle() {
+  clearTimeout(timer);
+  if (lifted) lifted.classList.remove('lift'), lifted.style.translate = '';
+  lifted = null;
+}
+$('icons').onpointerdown = e => {
+  if (!e.isPrimary) return;
+  settle();
+  held = moved = false; sx = e.clientX; sy = e.clientY;
+  $('menu').hidden = true;
+  const b = e.target.closest('.app');
+  timer = setTimeout(() => {
+    held = true;
+    if (!b) return menu(sx, sy, deskMenu());
+    lifted = b;
+    b.classList.add('lift');
+    $('icons').setPointerCapture(e.pointerId);
+    menu(sx + 30, sy + 40, appMenu(b.app));
+  }, 450);
+};
+$('icons').onpointermove = e => {
+  if (!e.isPrimary) return;
+  const dx = e.clientX - sx, dy = e.clientY - sy;
+  if (!moved && Math.hypot(dx, dy) <= 10) return;
+  moved = true;
+  clearTimeout(timer);
+  if (lifted) { $('menu').hidden = true; lifted.style.translate = dx + 'px ' + dy + 'px'; }
+};
+$('icons').onpointerup = e => {
+  if (!e.isPrimary) return;
+  if (lifted && moved) drop(e.clientX, e.clientY);
+  settle();
+};
+$('icons').onpointercancel = settle;
+addEventListener('contextmenu', e => e.preventDefault());
+
+async function render() {
+  const apps = await run('apps', 'readonly', s => s.getAll());
+  $('icons').replaceChildren(...apps.map(app => {
+    const b = el('button', 'app');
+    b.app = app;
+    b.append(el('b', '', [...app.name][0]), el('span', '', app.name));
+    b.onclick = () => { if (!held) openWin(app.name, app.html, app.id); };
+    return b;
+  }));
+  place();
+  layout();
+}
+// 배경 평균색을 UI 색으로 사용
+async function paint() {
+  const blob = await run('settings', 'readonly', s => s.get('wall'));
+  if (wallUrl) URL.revokeObjectURL(wallUrl);
+  wallUrl = blob ? URL.createObjectURL(blob) : null;
+  const root = document.documentElement.style;
+  if (!wallUrl) { root.removeProperty('--wall'); root.removeProperty('--tint'); return; }
+  root.setProperty('--wall', `url("${wallUrl}")`);
+  const img = new Image();
+  img.src = wallUrl;
+  await img.decode();
+  const c = Object.assign(document.createElement('canvas'), { width: 1, height: 1 }).getContext('2d');
+  c.drawImage(img, 0, 0, 1, 1);
+  root.setProperty('--tint', [...c.getImageData(0, 0, 1, 1).data].slice(0, 3).map(v => Math.round(v * .65)).join(','));
+}
+function swipe(zone, dir, to) {
+  zone.onpointerdown = e => {
+    zone.setPointerCapture(e.pointerId);
+    const y = e.clientY;
+    let d = 0;
+    zone.onpointermove = m => {
+      d = Math.max(0, (m.clientY - y) * dir);
+      const p = Math.min(1, d / 160);
+      $('blur').style.opacity = to === 'desk' ? 1 - p : p;
+    };
+    zone.onpointerup = zone.onpointercancel = () => {
+      zone.onpointermove = null;
+      if (d > 60) mode(to); else $('blur').style.opacity = '';
+    };
+  };
+}
+swipe($('up'), -1, 'over');
+swipe($('down'), 1, 'desk');
+for (const t of ['gesturestart', 'dblclick']) addEventListener(t, e => e.preventDefault());
+addEventListener('resize', () => { place(); layout(); });
+$('files').onchange = async e => {
+  for (const f of [...e.target.files]) await load(f);
+  e.target.value = '';
+};
+$('dir').onchange = async e => {
+  const all = [...e.target.files];
+  const map = new Map(all.map(f => [f.webkitRelativePath, f]));
+  const pages = all.filter(f => /\.html?$/i.test(f.name)).sort((a, b) =>
+    a.webkitRelativePath.split('/').length - b.webkitRelativePath.split('/').length);
+  const first = pages.find(f => /^index\.html?$/i.test(f.name)) || pages[0];
+  if (first) await load(first, map); else alert('이 폴더에는 HTML 파일이 없어.');
+  e.target.value = '';
+};
+$('wall').onchange = async e => {
+  const f = e.target.files[0];
+  e.target.value = '';
+  if (!f) return;
+  try { await run('settings', 'readwrite', s => s.put(f, 'wall')); await paint(); } catch { fail(); }
+};
+(async () => {
+  await render();
+  await paint().catch(fail);
+  const saved = await run('settings', 'readonly', s => s.get('wins'));
+  (saved || []).forEach(makeWin);
+  if (wins.length && !wins.some(w => w.data.active)) activate(wins.at(-1)); else drawTabs();
+  layout();
+})().catch(fail);
+if ('serviceWorker' in navigator) {
+  navigator.serviceWorker.register('sw.js')
+    .then(() => navigator.serviceWorker.ready)
+    .then(() => console.log('offline ready'))
+    .catch(() => alert('오프라인 저장 실패. 인터넷 연결 후 다시 열어.'));
+}
+</script>
+</body>
+</html>
